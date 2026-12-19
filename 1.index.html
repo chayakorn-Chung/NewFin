@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <title>ระบบการเงิน All-in-One</title>
+
+  <!-- ตั้งค่าให้แสดงผลเต็มจอเหมือนแอปบน iPhone / Android -->
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="ระบบการเงิน">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="theme-color" content="#1e293b">
+
+  <!-- ไอคอนแอปหน้าจอโฮม (หากต้องการเปลี่ยนรูป ให้อัปโหลดไฟล์ชื่อ icon.png ขนาด 512x512 ไว้ใน GitHub โฟลเดอร์เดียวกัน) -->
+  <link rel="apple-touch-icon" href="icon.png">
+  <link rel="icon" type="image/png" href="icon.png">
+
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background-color: #1e293b;
+    }
+    .app-shell {
+      width: 100%;
+      height: 100%;
+      height: 100dvh;
+      padding-top: env(safe-area-inset-top);
+      padding-bottom: env(safe-area-inset-bottom);
+      background-color: #f1f5f9;
+      display: flex;
+      flex-direction: column;
+    }
+    iframe {
+      width: 100%;
+      flex: 1;
+      border: none;
+      display: block;
+      background-color: #f1f5f9;
+    }
+  </style>
+</head>
+<body>
+  <div class="app-shell">
+    <iframe
+      id="gasFrame"
+      title="ระบบการเงิน All-in-One"
+      allow="clipboard-read; clipboard-write; microphone; camera; autoplay">
+    </iframe>
+  </div>
+
+  <script>
+    (function () {
+      var GAS_WEB_APP_URL = "https://script.google.com/macros/s/AKfycbyh5PmC-TKTgTNdRETn-v9kjNn6BPQhD0krSH3NOZM-lZuo-IkUC5S13qOvYeopSPwB/exec";
+      var AUTH_STORAGE_KEY = "SBK_ALLINONE_AUTH_V1";
+
+      // โหลดหน้า Web App พร้อมส่งต่อ query string เช่น ?tab=monitor หากมี
+      var frame = document.getElementById("gasFrame");
+      var qs = window.location.search || "";
+      frame.src = GAS_WEB_APP_URL + qs;
+
+      // ตรวจสอบว่าข้อความส่งมาจากกรอบ Google Apps Script จริง
+      function isTrustedGasOrigin(origin) {
+        if (!origin || typeof origin !== "string") return false;
+        return (
+          origin.endsWith(".googleusercontent.com") ||
+          origin === "https://script.google.com"
+        );
+      }
+
+      // กล่องรับฝากความจำบนโดเมนหลัก (แก้ปัญหา iOS Safari ล้าง localStorage ใน iframe)
+      window.addEventListener("message", function (event) {
+        if (!isTrustedGasOrigin(event.origin)) return;
+
+        var msg = event.data;
+        if (!msg || typeof msg !== "object" || !msg.type) return;
+
+        // 1. หน้าเว็บ GAS ขอข้อมูลล็อกอินที่ฝากไว้ตอนเปิดแอป
+        if (msg.type === "BRIDGE_GET_AUTH") {
+          var saved = null;
+          try {
+            var raw = localStorage.getItem(AUTH_STORAGE_KEY);
+            if (raw) {
+              var parsed = JSON.parse(raw);
+              if (parsed && parsed.email && parsed.pin && parsed.name && parsed.realDept) {
+                saved = parsed;
+              }
+            }
+          } catch (e) {}
+
+          if (event.source && typeof event.source.postMessage === "function") {
+            event.source.postMessage({
+              type: "BRIDGE_AUTH_DATA",
+              payload: saved
+            }, event.origin);
+          }
+          return;
+        }
+
+        // 2. หน้าเว็บ GAS ส่งข้อมูลล็อกอินมาฝากบันทึกถาวร
+        if (msg.type === "BRIDGE_SAVE_AUTH") {
+          try {
+            var p = msg.payload;
+            if (p && typeof p === "object" && p.email && p.pin && p.name && p.realDept) {
+              localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(p));
+            }
+          } catch (e) {}
+          return;
+        }
+
+        // 3. หน้าเว็บ GAS สั่งล้างข้อมูลล็อกอิน (เช่น พนักงานสถานะลาออก)
+        if (msg.type === "BRIDGE_CLEAR_AUTH") {
+          try {
+            localStorage.removeItem(AUTH_STORAGE_KEY);
+          } catch (e) {}
+        }
+      });
+    })();
+  </script>
+</body>
+</html>
