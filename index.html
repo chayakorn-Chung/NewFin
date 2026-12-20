@@ -12,7 +12,7 @@
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="theme-color" content="#1e293b">
 
-  <!-- ไอคอนแอปหน้าจอโฮม (หากต้องการเปลี่ยนรูป ให้อัปโหลดไฟล์ชื่อ icon.png ขนาด 512x512 ไว้ใน GitHub โฟลเดอร์เดียวกัน) -->
+  <!-- ไอคอนแอปหน้าจอโฮม -->
   <link rel="apple-touch-icon" href="AIdol001.png">
   <link rel="icon" type="image/png" href="AIdol001.png">
 
@@ -60,6 +60,7 @@
     (function () {
       var GAS_WEB_APP_URL = "https://script.google.com/macros/s/AKfycbyh5PmC-TKTgTNdRETn-v9kjNn6BPQhD0krSH3NOZM-lZuo-IkUC5S13qOvYeopSPwB/exec";
       var AUTH_STORAGE_KEY = "SBK_ALLINONE_AUTH_V1";
+      var SUBMIT_DRAFT_STORAGE_KEY = "SBK_ALLINONE_SUBMIT_DRAFT_V1";
 
       // โหลดหน้า Web App พร้อมส่งต่อ query string เช่น ?tab=monitor หากมี
       var frame = document.getElementById("gasFrame");
@@ -75,6 +76,26 @@
         );
       }
 
+      // อ่านตารางข้อมูลร่างทั้งหมดที่ฝากไว้ (แยกเก็บตามรหัสพนักงาน + แผนก)
+      function readSubmitDraftMap() {
+        try {
+          var raw = localStorage.getItem(SUBMIT_DRAFT_STORAGE_KEY);
+          if (raw) {
+            var parsed = JSON.parse(raw);
+            if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+              return parsed;
+            }
+          }
+        } catch (e) {}
+        return {};
+      }
+
+      function writeSubmitDraftMap(mapObj) {
+        try {
+          localStorage.setItem(SUBMIT_DRAFT_STORAGE_KEY, JSON.stringify(mapObj || {}));
+        } catch (e) {}
+      }
+
       // กล่องรับฝากความจำบนโดเมนหลัก (แก้ปัญหา iOS Safari ล้าง localStorage ใน iframe)
       window.addEventListener("message", function (event) {
         if (!isTrustedGasOrigin(event.origin)) return;
@@ -82,7 +103,9 @@
         var msg = event.data;
         if (!msg || typeof msg !== "object" || !msg.type) return;
 
-        // 1. หน้าเว็บ GAS ขอข้อมูลล็อกอินที่ฝากไว้ตอนเปิดแอป
+        // ==========================================
+        // 1. ระบบฝากความจำการล็อกอินพนักงาน
+        // ==========================================
         if (msg.type === "BRIDGE_GET_AUTH") {
           var saved = null;
           try {
@@ -104,7 +127,6 @@
           return;
         }
 
-        // 2. หน้าเว็บ GAS ส่งข้อมูลล็อกอินมาฝากบันทึกถาวร
         if (msg.type === "BRIDGE_SAVE_AUTH") {
           try {
             var p = msg.payload;
@@ -115,11 +137,52 @@
           return;
         }
 
-        // 3. หน้าเว็บ GAS สั่งล้างข้อมูลล็อกอิน (เช่น พนักงานสถานะลาออก)
         if (msg.type === "BRIDGE_CLEAR_AUTH") {
           try {
             localStorage.removeItem(AUTH_STORAGE_KEY);
           } catch (e) {}
+          return;
+        }
+
+        // ==========================================
+        // 2. ระบบฝากความจำข้อมูลที่คีย์ค้างไว้ในหน้า "นำส่งเงินปิดยอด"
+        // ==========================================
+        if (msg.type === "BRIDGE_GET_SUBMIT_DRAFT") {
+          var reqKey = (msg.payload && msg.payload.draftKey) ? String(msg.payload.draftKey) : "";
+          var draftMap = readSubmitDraftMap();
+          var foundDraft = (reqKey && draftMap[reqKey]) ? draftMap[reqKey] : null;
+
+          if (event.source && typeof event.source.postMessage === "function") {
+            event.source.postMessage({
+              type: "BRIDGE_SUBMIT_DRAFT_DATA",
+              payload: {
+                draftKey: reqKey,
+                draft: foundDraft
+              }
+            }, event.origin);
+          }
+          return;
+        }
+
+        if (msg.type === "BRIDGE_SAVE_SUBMIT_DRAFT") {
+          var savePayload = msg.payload;
+          if (savePayload && savePayload.draftKey && savePayload.draft && typeof savePayload.draft === "object") {
+            var mapToSave = readSubmitDraftMap();
+            mapToSave[String(savePayload.draftKey)] = savePayload.draft;
+            writeSubmitDraftMap(mapToSave);
+          }
+          return;
+        }
+
+        if (msg.type === "BRIDGE_CLEAR_SUBMIT_DRAFT") {
+          var clearKey = (msg.payload && msg.payload.draftKey) ? String(msg.payload.draftKey) : "";
+          if (clearKey) {
+            var mapToClear = readSubmitDraftMap();
+            if (Object.prototype.hasOwnProperty.call(mapToClear, clearKey)) {
+              delete mapToClear[clearKey];
+              writeSubmitDraftMap(mapToClear);
+            }
+          }
         }
       });
     })();
