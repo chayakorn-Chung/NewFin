@@ -5,6 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
   <title>ระบบการเงิน All-in-One</title>
 
+  <!-- ไฟล์ Manifest สำหรับปลดล็อก Web Push Notification บน iPhone / Android -->
+  <link rel="manifest" href="manifest.json">
+
   <!-- ตั้งค่าให้แสดงผลเต็มจอเหมือนแอปบน iPhone / Android -->
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
@@ -15,6 +18,9 @@
   <!-- ไอคอนแอปหน้าจอโฮม -->
   <link rel="apple-touch-icon" href="AIdol001.png">
   <link rel="icon" type="image/png" href="AIdol001.png">
+
+  <!-- OneSignal Web SDK v16 -->
+  <script src="https://cdn.onesignal.com/sdks/web/v16/OneSignalSDK.page.js" defer></script>
 
   <style>
     * {
@@ -27,6 +33,7 @@
       height: 100%;
       overflow: hidden;
       background-color: #1e293b;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
     }
     .app-shell {
       width: 100%;
@@ -37,6 +44,74 @@
       background-color: #f1f5f9;
       display: flex;
       flex-direction: column;
+    }
+    .push-bar {
+      display: none;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 8px 10px;
+      background: linear-gradient(135deg, #1e293b, #334155);
+      color: #ffffff;
+      font-size: 13px;
+      line-height: 1.35;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.14);
+      flex-shrink: 0;
+    }
+    .push-bar.is-visible {
+      display: flex;
+    }
+    .push-bar.is-finance {
+      background: linear-gradient(135deg, #4338ca, #6d28d9);
+    }
+    .push-bar.is-success {
+      background: linear-gradient(135deg, #15803d, #16a34a);
+    }
+    .push-bar.is-warn {
+      background: #fef3c7;
+      color: #92400e;
+      border-bottom-color: #fcd34d;
+    }
+    .push-bar-text {
+      flex: 1;
+      min-width: 0;
+      font-weight: 500;
+    }
+    .push-bar-actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-shrink: 0;
+    }
+    .btn-push-enable {
+      border: none;
+      border-radius: 8px;
+      padding: 6px 11px;
+      background: #22c55e;
+      color: #ffffff;
+      font-size: 12.5px;
+      font-weight: 700;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .btn-push-enable:disabled {
+      opacity: 0.65;
+      cursor: not-allowed;
+    }
+    .btn-push-close {
+      border: 1px solid rgba(255, 255, 255, 0.35);
+      background: transparent;
+      color: inherit;
+      border-radius: 7px;
+      width: 26px;
+      height: 26px;
+      font-size: 13px;
+      line-height: 1;
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+    .push-bar.is-warn .btn-push-close {
+      border-color: rgba(146, 64, 14, 0.35);
     }
     iframe {
       width: 100%;
@@ -49,6 +124,15 @@
 </head>
 <body>
   <div class="app-shell">
+    <!-- แถบขออนุญาตเปิดรับแจ้งเตือน (ซ่อนอัตโนมัติทันทีที่เปิดใช้งานแล้ว) -->
+    <div id="pushOptInBar" class="push-bar">
+      <div id="pushBarText" class="push-bar-text">🔔 เปิดรับแจ้งเตือนระบบการเงิน</div>
+      <div class="push-bar-actions">
+        <button type="button" id="btnPushEnable" class="btn-push-enable">เปิดแจ้งเตือน</button>
+        <button type="button" id="btnPushClose" class="btn-push-close" aria-label="ปิด">✕</button>
+      </div>
+    </div>
+
     <iframe
       id="gasFrame"
       title="ระบบการเงิน All-in-One"
@@ -62,10 +146,236 @@
       var AUTH_STORAGE_KEY = "SBK_ALLINONE_AUTH_V1";
       var SUBMIT_DRAFT_STORAGE_KEY = "SBK_ALLINONE_SUBMIT_DRAFT_V1";
 
-      // โหลดหน้า Web App พร้อมส่งต่อ query string เช่น ?tab=monitor หากมี
+      var ONESIGNAL_APP_ID = "cf11fa8d-71db-4ffc-a3b2-7791e272e237";
+      var ONESIGNAL_SAFARI_WEB_ID = "web.onesignal.auto.1c37df9c-8758-44e1-8c70-ca60be31b10e";
+
+      // โหลดหน้า Web App พร้อมส่งต่อ query string เช่น ?tab=monitor หรือ ?tab=submit จากการแตะแจ้งเตือน
       var frame = document.getElementById("gasFrame");
       var qs = window.location.search || "";
       frame.src = GAS_WEB_APP_URL + qs;
+
+      var pushBarEl = document.getElementById("pushOptInBar");
+      var pushBarTextEl = document.getElementById("pushBarText");
+      var btnPushEnable = document.getElementById("btnPushEnable");
+      var btnPushClose = document.getElementById("btnPushClose");
+
+      var oneSignalInstance = null;
+      var oneSignalReady = false;
+      var currentAuthProfile = null;
+      var lastSyncedUserSig = "";
+      var pushBarDismissed = false;
+      var pushSuccessTimer = null;
+
+      function readSavedAuth() {
+        try {
+          var raw = localStorage.getItem(AUTH_STORAGE_KEY);
+          if (raw) {
+            var parsed = JSON.parse(raw);
+            if (parsed && parsed.email && parsed.pin && parsed.name && parsed.realDept) {
+              return parsed;
+            }
+          }
+        } catch (e) {}
+        return null;
+      }
+
+      currentAuthProfile = readSavedAuth();
+
+      function isIosDevice() {
+        var ua = navigator.userAgent || "";
+        return /iPad|iPhone|iPod/.test(ua) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+      }
+
+      function isStandaloneMode() {
+        return (window.navigator && window.navigator.standalone === true) ||
+          (window.matchMedia && window.matchMedia("(display-mode: standalone)").matches);
+      }
+
+      function hidePushBar() {
+        if (pushBarEl) {
+          pushBarEl.className = "push-bar";
+        }
+      }
+
+      function showPushSuccessToast(text) {
+        if (!pushBarEl || !pushBarTextEl) return;
+        if (pushSuccessTimer) clearTimeout(pushSuccessTimer);
+        pushBarEl.className = "push-bar is-visible is-success";
+        pushBarTextEl.textContent = text;
+        if (btnPushEnable) btnPushEnable.style.display = "none";
+        pushSuccessTimer = setTimeout(function () {
+          hidePushBar();
+        }, 3200);
+      }
+
+      function refreshPushBarUI() {
+        if (!pushBarEl || !pushBarTextEl || !btnPushEnable) return;
+        if (pushSuccessTimer) return;
+
+        // แสดงแถบขออนุญาตเฉพาะตอนที่มีข้อมูลล็อกอินพนักงานแล้ว และยังไม่กดปิดแถบในรอบนี้
+        if (!currentAuthProfile || !currentAuthProfile.pin || !currentAuthProfile.realDept || pushBarDismissed) {
+          hidePushBar();
+          return;
+        }
+
+        var isFinance = String(currentAuthProfile.realDept).trim() === "การเงิน";
+
+        // กรณีเปิดบน iPhone ผ่านเบราว์เซอร์ปกติ (ยังไม่เพิ่มลงหน้าจอโฮม)
+        if (isIosDevice() && !isStandaloneMode()) {
+          pushBarEl.className = "push-bar is-visible is-warn";
+          pushBarTextEl.textContent = "📱 iPhone: แตะปุ่มแชร์ > เพิ่มไปยังหน้าจอโฮม เพื่อรับแจ้งเตือนตอนปิดจอ";
+          btnPushEnable.style.display = "none";
+          return;
+        }
+
+        if (!oneSignalReady || !oneSignalInstance) {
+          hidePushBar();
+          return;
+        }
+
+        var supported = false;
+        try {
+          supported = !!oneSignalInstance.Notifications.isPushSupported();
+        } catch (e) {}
+        if (!supported) {
+          hidePushBar();
+          return;
+        }
+
+        var optedIn = false;
+        try {
+          optedIn = !!oneSignalInstance.User.PushSubscription.optedIn;
+        } catch (e) {}
+
+        if (optedIn) {
+          hidePushBar();
+          return;
+        }
+
+        var perm = "";
+        try {
+          perm = (typeof Notification !== "undefined" && Notification.permission) ? Notification.permission : "";
+        } catch (e) {}
+
+        if (perm === "denied") {
+          pushBarEl.className = "push-bar is-visible is-warn";
+          pushBarTextEl.textContent = "🔕 แจ้งเตือนถูกปิดกั้นอยู่ กรุณาเปิดสิทธิ์แจ้งเตือนในการตั้งค่าเบราว์เซอร์/มือถือ";
+          btnPushEnable.style.display = "none";
+          return;
+        }
+
+        pushBarEl.className = "push-bar is-visible" + (isFinance ? " is-finance" : "");
+        pushBarTextEl.textContent = isFinance
+          ? "🔔 เปิดแจ้งเตือนคิวแลกเงิน / ตัดยอด (แผนกการเงิน)"
+          : "🔔 เปิดแจ้งเตือนคีย์นำส่งเงินปิดยอดประจำวัน";
+        btnPushEnable.style.display = "inline-block";
+        btnPushEnable.disabled = false;
+        btnPushEnable.textContent = "เปิดแจ้งเตือน";
+      }
+
+      async function syncOneSignalUser(profileObj, forceSync) {
+        if (!oneSignalReady || !oneSignalInstance) return;
+        if (!profileObj || !profileObj.pin || !profileObj.realDept) return;
+
+        var cleanPin = String(profileObj.pin).trim();
+        var cleanDept = String(profileObj.realDept).trim();
+        var role = (cleanDept === "การเงิน") ? "finance" : "staff";
+        var externalId = "PIN_" + cleanPin;
+        var sig = externalId + "|" + role + "|" + cleanDept;
+
+        if (!forceSync && lastSyncedUserSig === sig) {
+          refreshPushBarUI();
+          return;
+        }
+
+        try {
+          await oneSignalInstance.login(externalId);
+          await oneSignalInstance.User.addTags({
+            role: role,
+            dept: cleanDept,
+            pin: cleanPin
+          });
+          lastSyncedUserSig = sig;
+        } catch (e) {}
+
+        refreshPushBarUI();
+      }
+
+      async function clearOneSignalUser() {
+        lastSyncedUserSig = "";
+        if (!oneSignalReady || !oneSignalInstance) return;
+        try {
+          await oneSignalInstance.User.addTags({ role: "none", dept: "", pin: "" });
+          await oneSignalInstance.logout();
+        } catch (e) {}
+        hidePushBar();
+      }
+
+      if (btnPushClose) {
+        btnPushClose.addEventListener("click", function () {
+          pushBarDismissed = true;
+          hidePushBar();
+        });
+      }
+
+      if (btnPushEnable) {
+        btnPushEnable.addEventListener("click", async function () {
+          if (!oneSignalReady || !oneSignalInstance) return;
+          btnPushEnable.disabled = true;
+          btnPushEnable.textContent = "⏳ กำลังเปิด...";
+          try {
+            await oneSignalInstance.Notifications.requestPermission();
+            await oneSignalInstance.User.PushSubscription.optIn();
+            if (currentAuthProfile) {
+              await syncOneSignalUser(currentAuthProfile, true);
+            }
+            if (oneSignalInstance.User.PushSubscription.optedIn) {
+              showPushSuccessToast("✅ เปิดรับแจ้งเตือนเรียบร้อยแล้ว พร้อมรับข้อความแม้ปิดหน้าจอ!");
+            } else {
+              refreshPushBarUI();
+            }
+          } catch (e) {
+            refreshPushBarUI();
+          }
+        });
+      }
+
+      // เริ่มต้นระบบ OneSignal Web SDK v16 สำหรับโฟลเดอร์ย่อย /NewFin/
+      window.OneSignalDeferred = window.OneSignalDeferred || [];
+      window.OneSignalDeferred.push(async function (OneSignal) {
+        try {
+          await OneSignal.init({
+            appId: ONESIGNAL_APP_ID,
+            safari_web_id: ONESIGNAL_SAFARI_WEB_ID,
+            serviceWorkerPath: "NewFin/OneSignalSDKWorker.js",
+            serviceWorkerParam: { scope: "/NewFin/" },
+            notifyButton: { enable: false },
+            welcomeNotification: {
+              title: "ระบบการเงิน All-in-One",
+              message: "เปิดรับแจ้งเตือนเรียบร้อยแล้วครับ"
+            }
+          });
+
+          oneSignalInstance = OneSignal;
+          oneSignalReady = true;
+
+          OneSignal.User.PushSubscription.addEventListener("change", function () {
+            if (currentAuthProfile && OneSignal.User.PushSubscription.optedIn) {
+              syncOneSignalUser(currentAuthProfile, true);
+            } else {
+              refreshPushBarUI();
+            }
+          });
+
+          if (currentAuthProfile) {
+            await syncOneSignalUser(currentAuthProfile, true);
+          } else {
+            refreshPushBarUI();
+          }
+        } catch (e) {
+          hidePushBar();
+        }
+      });
 
       // ตรวจสอบว่าข้อความส่งมาจากกรอบ Google Apps Script จริง
       function isTrustedGasOrigin(origin) {
@@ -104,19 +414,14 @@
         if (!msg || typeof msg !== "object" || !msg.type) return;
 
         // ==========================================
-        // 1. ระบบฝากความจำการล็อกอินพนักงาน
+        // 1. ระบบฝากความจำการล็อกอินพนักงาน + ซิงก์ตัวตน OneSignal
         // ==========================================
         if (msg.type === "BRIDGE_GET_AUTH") {
-          var saved = null;
-          try {
-            var raw = localStorage.getItem(AUTH_STORAGE_KEY);
-            if (raw) {
-              var parsed = JSON.parse(raw);
-              if (parsed && parsed.email && parsed.pin && parsed.name && parsed.realDept) {
-                saved = parsed;
-              }
-            }
-          } catch (e) {}
+          var saved = readSavedAuth();
+          if (saved) {
+            currentAuthProfile = saved;
+            syncOneSignalUser(saved, false);
+          }
 
           if (event.source && typeof event.source.postMessage === "function") {
             event.source.postMessage({
@@ -132,6 +437,9 @@
             var p = msg.payload;
             if (p && typeof p === "object" && p.email && p.pin && p.name && p.realDept) {
               localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(p));
+              currentAuthProfile = p;
+              pushBarDismissed = false;
+              syncOneSignalUser(p, false);
             }
           } catch (e) {}
           return;
@@ -141,6 +449,8 @@
           try {
             localStorage.removeItem(AUTH_STORAGE_KEY);
           } catch (e) {}
+          currentAuthProfile = null;
+          clearOneSignalUser();
           return;
         }
 
