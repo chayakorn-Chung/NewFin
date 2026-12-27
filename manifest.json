@@ -1,0 +1,25 @@
+{
+  "name": "ระบบการเงิน All-in-One",
+  "short_name": "ระบบการเงิน",
+  "description": "ระบบเบิกเงินทอน แจ้งขอแลกเงิน ตัดยอดระหว่างวัน และนำส่งเงินปิดยอด",
+  "start_url": "/NewFin/",
+  "scope": "/NewFin/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#1e293b",
+  "theme_color": "#1e293b",
+  "icons": [
+    {
+      "src": "/NewFin/AIdol001.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/NewFin/AIdol001.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    }
+  ]
+}
